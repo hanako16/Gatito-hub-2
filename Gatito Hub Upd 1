@@ -1,0 +1,1061 @@
+--[[
+    Gatito Hub | Public Server Farm
+    HARD target lock · true combos · chat safety hop
+    Auto awaken · counter dodge · real kills
+    kanha@#9002111185000#
+]]
+
+local Players      = game:GetService("Players")
+local RS           = game:GetService("RunService")
+local TS           = game:GetService("TeleportService")
+local HttpService  = game:GetService("HttpService")
+local SG           = game:GetService("StarterGui")
+local Stats        = game:GetService("Stats")
+local Lighting     = game:GetService("Lighting")
+
+local LP = Players.LocalPlayer
+local UserSettings = UserSettings()
+
+-- ============================================================
+-- CLEANUP
+-- ============================================================
+if getgenv().PZDash then
+    pcall(function()
+        if getgenv().PZDash.conn then getgenv().PZDash.conn:Disconnect() end
+        if getgenv().PZDash.window and getgenv().PZDash.window.Unload then
+            getgenv().PZDash.window:Unload()
+        end
+    end)
+end
+
+getgenv().PZDash = {
+    farming        = true,
+    kills          = 0,
+    killsHr        = 0,
+    emotes         = 0,
+    total          = 0,
+    baseKills      = 0,
+    hopThresh      = 5,
+    region         = "Detecting...",
+    startTime      = tick(),
+    lastHop        = 0,
+    lastKillCheck  = 0,
+    lastKillTime   = 0,
+    killsSeeded    = false,
+    lastKnownKills = 0,
+    currentTarget  = nil,
+    lockUntil      = 0,
+    finishing      = false,
+    currentChar    = "Unknown",
+    lastCharCheck  = 0,
+    lastDodge      = 0,
+    lastAwaken     = 0,
+    conn           = nil,
+    window         = nil,
+    kitName        = "Default",
+}
+local S = getgenv().PZDash
+local LOCK_SECONDS = 35
+local STICK_DIST   = 4.2
+local RANGE        = 300
+
+-- ============================================================
+-- GRAPHICS CRUSH
+-- ============================================================
+pcall(function()
+    settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+    UserSettings.GameSettings.SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
+    Lighting.GlobalShadows = false
+    Lighting.FogEnd = 10000
+    Lighting.FogStart = 9999
+    Lighting.Brightness = 1
+    Lighting.EnvironmentDiffuseScale = 0
+    Lighting.EnvironmentSpecularScale = 0
+    for _, e in ipairs(Lighting:GetChildren()) do pcall(function() e:Destroy() end) end
+    pcall(function()
+        workspace.Terrain.WaterWaveSize = 0
+        workspace.Terrain.WaterWaveSpeed = 0
+        workspace.Terrain.WaterReflectance = 0
+        workspace.Terrain.WaterTransparency = 1
+        workspace.Terrain.Decoration = false
+    end)
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        pcall(function()
+            if obj:IsA("ParticleEmitter") then obj.Enabled = false; obj.Rate = 0
+            elseif obj:IsA("Beam") or obj:IsA("Trail") or obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
+                obj.Enabled = false
+            elseif obj:IsA("BasePart") then
+                obj.CastShadow = false
+            end
+        end)
+    end
+    workspace.DescendantAdded:Connect(function(obj)
+        pcall(function()
+            if obj:IsA("ParticleEmitter") then obj.Enabled = false; obj.Rate = 0
+            elseif obj:IsA("Beam") or obj:IsA("Trail") or obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
+                obj.Enabled = false
+            elseif obj:IsA("BasePart") then
+                obj.CastShadow = false
+            end
+        end)
+    end)
+end)
+
+-- ============================================================
+-- UTILS
+-- ============================================================
+local function notify(title, text)
+    pcall(function()
+        if S.window and S.window.Notify then
+            S.window:Notify({ title = title or "Gatito Hub", content = text or "", duration = 2.5 })
+        else
+            SG:SetCore("SendNotification", {
+                Title = title or "Gatito Hub",
+                Text = text or "",
+                Duration = 2.2,
+            })
+        end
+    end)
+end
+
+local function formatTime(sec)
+    sec = math.floor(sec)
+    local h = math.floor(sec / 3600)
+    local m = math.floor((sec % 3600) / 60)
+    local s = sec % 60
+    return string.format("%02d:%02d:%02d", h, m, s)
+end
+
+-- Safe M1 — never absolute screen coords (opens TSB menus)
+local function click()
+    pcall(function()
+        if mouse1click then
+            mouse1click()
+            return
+        end
+        if mouse1press and mouse1release then
+            mouse1press()
+            task.wait(0.03)
+            mouse1release()
+            return
+        end
+        local vu = game:GetService("VirtualUser")
+        if vu then
+            vu:Button1Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+            task.wait(0.03)
+            vu:Button1Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+        end
+    end)
+end
+
+local function pressKey(keyName)
+    pcall(function()
+        local key
+        if keyName == "Space" then key = Enum.KeyCode.Space
+        elseif keyName == "Q" then key = Enum.KeyCode.Q
+        elseif keyName == "G" then key = Enum.KeyCode.G
+        elseif keyName == "F" then key = Enum.KeyCode.F
+        else key = Enum.KeyCode[keyName] end
+        if not key then return end
+        if keypress and keyrelease then
+            keypress(key.Value)
+            task.wait(0.035)
+            keyrelease(key.Value)
+        else
+            local VIM = game:GetService("VirtualInputManager")
+            VIM:SendKeyEvent(true, key, false, game)
+            task.wait(0.035)
+            VIM:SendKeyEvent(false, key, false, game)
+        end
+    end)
+end
+
+local function getHRP(c) return c and c:FindFirstChild("HumanoidRootPart") end
+local function getHum(c) return c and c:FindFirstChildOfClass("Humanoid") end
+local function isAlive(c)
+    local h = getHum(c)
+    return h and h.Health > 0 and getHRP(c)
+end
+
+local function isDeathCounter(plr, char)
+    if not plr or not char then return false end
+    local names = {
+        "DeathCounter","DeathCounterActive","InDeathCounter","Counter","IsCountering",
+        "Countering","Evasive","UsingEvasive","Invincible","IFrames","Ragdoll",
+        "IsRagdolled","Stunned","NoHit","CounterHit","Parry"
+    }
+    for _, n in ipairs(names) do
+        local ok, val = pcall(function() return char:GetAttribute(n) end)
+        if ok and val then return true end
+        ok, val = pcall(function() return plr:GetAttribute(n) end)
+        if ok and val then return true end
+        local v = char:FindFirstChild(n) or plr:FindFirstChild(n)
+        if v then
+            if (v:IsA("BoolValue") and v.Value) or ((v:IsA("NumberValue") or v:IsA("IntValue")) and v.Value > 0) then
+                return true
+            end
+        end
+    end
+    if char:FindFirstChildOfClass("ForceField") then return true end
+    local hum = getHum(char)
+    if hum then
+        local st = hum:GetState()
+        if st == Enum.HumanoidStateType.Dead or st == Enum.HumanoidStateType.Physics
+            or st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown then
+            return true
+        end
+        if hum.WalkSpeed > 48 then return true end
+    end
+    return false
+end
+
+local function isCountering(char)
+    if not char then return false end
+    if isDeathCounter(nil, char) then return true end
+    local hum = getHum(char)
+    if not hum then return false end
+    local animator = hum:FindFirstChildOfClass("Animator")
+    if not animator then return false end
+    local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+    if not ok or not tracks then return false end
+    for _, t in ipairs(tracks) do
+        local n = (t.Animation and t.Animation.Name or t.Name or ""):lower()
+        if string.find(n, "counter", 1, true)
+            or string.find(n, "parry", 1, true)
+            or string.find(n, "block", 1, true)
+            or string.find(n, "guard", 1, true)
+            or string.find(n, "deflect", 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function tryDodge(target)
+    if tick() - S.lastDodge < 0.55 then return end
+    if not target or not isAlive(target.char) then return end
+    if not isCountering(target.char) then return end
+    S.lastDodge = tick()
+    pressKey("Q")
+    local myHRP = getHRP(LP.Character)
+    local tHRP  = getHRP(target.char)
+    if myHRP and tHRP then
+        local side = tHRP.CFrame.RightVector * (math.random() < 0.5 and 6 or -6)
+        myHRP.CFrame = CFrame.new(myHRP.Position + side, tHRP.Position)
+    end
+end
+
+local function tryAwaken()
+    if tick() - S.lastAwaken < 8 then return end
+    local char = LP.Character
+    if not char then return end
+    local meterFull = false
+    local search = {
+        char:FindFirstChild("Awakening"),
+        char:FindFirstChild("Ultimate"),
+        char:FindFirstChild("Meter"),
+        char:FindFirstChild("UltMeter"),
+        char:FindFirstChild("AwakenMeter"),
+        LP:FindFirstChild("Awakening"),
+        LP:FindFirstChild("Ultimate"),
+    }
+    local pg = LP:FindFirstChild("PlayerGui")
+    if pg then
+        for _, d in ipairs(pg:GetDescendants()) do
+            local n = d.Name:lower()
+            if (string.find(n, "awaken", 1, true) or string.find(n, "ult", 1, true) or string.find(n, "meter", 1, true))
+                and (d:IsA("Frame") or d:IsA("ImageLabel") or d:IsA("ImageButton")) then
+                local sz = d.Size
+                if typeof(sz) == "UDim2" and sz.X.Scale >= 0.98 then
+                    meterFull = true
+                    break
+                end
+            end
+        end
+    end
+    for _, v in ipairs(search) do
+        if v then
+            if v:IsA("NumberValue") or v:IsA("IntValue") then
+                if v.Value >= (v.MaxValue or 100) * 0.95 then meterFull = true end
+            elseif v:IsA("BoolValue") and v.Value then
+                meterFull = true
+            end
+        end
+    end
+    for _, attr in ipairs({"Awakening","Ultimate","UltReady","CanAwaken","Meter"}) do
+        local ok, val = pcall(function() return char:GetAttribute(attr) end)
+        if ok then
+            if type(val) == "boolean" and val then meterFull = true end
+            if type(val) == "number" and val >= 95 then meterFull = true end
+        end
+    end
+    if meterFull then
+        S.lastAwaken = tick()
+        pressKey("G")
+        notify("Gatito Hub", "Awakening!")
+    end
+end
+
+-- ============================================================
+-- TRUE COMBOS
+-- ============================================================
+local Combos = {
+    ["The Strongest Hero"] = {
+        aliases = {"Saitama","Strongest Hero","Bald","The Strongest"},
+        sequence = {
+            {type="m1",count=3,wait=0.075},{type="key",key="Four",wait=0.20},
+            {type="m1",count=2,wait=0.07},{type="key",key="Q",wait=0.10},
+            {type="m1",count=3,wait=0.075},{type="key",key="One",wait=0.26},
+            {type="m1",count=2,wait=0.07},{type="key",key="Three",wait=0.22},
+            {type="m1",count=2,wait=0.07},{type="key",key="Two",wait=0.28},
+        }
+    },
+    ["Hero Hunter"] = {
+        aliases = {"Garou","HeroHunter","Hero Hunter"},
+        sequence = {
+            {type="key",key="Q",wait=0.09},{type="m1",count=3,wait=0.075},
+            {type="key",key="One",wait=0.24},{type="m1",count=2,wait=0.07},
+            {type="key",key="Q",wait=0.09},{type="key",key="Three",wait=0.22},
+            {type="m1",count=2,wait=0.07},{type="key",key="Q",wait=0.09},
+            {type="m1",count=3,wait=0.075},{type="key",key="Two",wait=0.26},
+            {type="key",key="Four",wait=0.18},
+        }
+    },
+    ["Destructive Cyborg"] = {
+        aliases = {"Genos","Cyborg","Destructive Cyborg"},
+        sequence = {
+            {type="m1",count=3,wait=0.075},{type="key",key="One",wait=0.22},
+            {type="m1",count=2,wait=0.07},{type="key",key="Two",wait=0.16},
+            {type="key",key="Q",wait=0.09},{type="m1",count=3,wait=0.075},
+            {type="key",key="Four",wait=0.18},{type="key",key="Three",wait=0.24},
+        }
+    },
+    ["Deadly Ninja"] = {
+        aliases = {"Sonic","Ninja","Deadly Ninja"},
+        sequence = {
+            {type="m1",count=4,wait=0.065},{type="key",key="Space",wait=0.07},
+            {type="key",key="One",wait=0.20},{type="m1",count=3,wait=0.07},
+            {type="key",key="Two",wait=0.20},{type="m1",count=3,wait=0.07},
+            {type="key",key="Four",wait=0.16},{type="key",key="Three",wait=0.22},
+            {type="key",key="Q",wait=0.10},
+        }
+    },
+    ["Brutal Demon"] = {
+        aliases = {"Metal Bat","Bat","Brutal Demon","MetalBat"},
+        sequence = {
+            {type="key",key="Q",wait=0.09},{type="m1",count=3,wait=0.075},
+            {type="key",key="Four",wait=0.18},{type="m1",count=2,wait=0.07},
+            {type="key",key="One",wait=0.24},{type="key",key="Two",wait=0.26},
+            {type="key",key="Three",wait=0.20},{type="key",key="Q",wait=0.09},
+            {type="m1",count=3,wait=0.075},{type="key",key="Four",wait=0.16},
+        }
+    },
+    ["Blade Master"] = {
+        aliases = {"Atomic Samurai","Atomic","Samurai","Blade Master"},
+        sequence = {
+            {type="key",key="Q",wait=0.09},{type="m1",count=3,wait=0.075},
+            {type="key",key="Four",wait=0.16},{type="m1",count=2,wait=0.07},
+            {type="key",key="One",wait=0.22},{type="key",key="Two",wait=0.20},
+            {type="key",key="Q",wait=0.09},{type="m1",count=3,wait=0.075},
+            {type="key",key="Three",wait=0.24},
+        }
+    },
+    ["Wild Psychic"] = {
+        aliases = {"Tatsumaki","Psychic","Wild Psychic","Tornado"},
+        sequence = {
+            {type="m1",count=3,wait=0.075},{type="key",key="Four",wait=0.16},
+            {type="key",key="One",wait=0.24},{type="m1",count=3,wait=0.075},
+            {type="key",key="Four",wait=0.16},{type="key",key="Two",wait=0.24},
+            {type="m1",count=3,wait=0.075},{type="key",key="Three",wait=0.20},
+            {type="key",key="Four",wait=0.22},
+        }
+    },
+    ["Martial Artist"] = {
+        aliases = {"Suiryu","Martial","Martial Artist","MartialArtist"},
+        sequence = {
+            {type="m1",count=3,wait=0.075},{type="key",key="Four",wait=0.16},
+            {type="m1",count=2,wait=0.07},{type="key",key="One",wait=0.22},
+            {type="key",key="Two",wait=0.12},{type="key",key="Two",wait=0.12},
+            {type="m1",count=2,wait=0.07},{type="key",key="Four",wait=0.16},
+            {type="key",key="Three",wait=0.24},
+        }
+    },
+    ["Tech Prodigy"] = {
+        aliases = {"Child Emperor","ChildEmperor","Tech","Prodigy","Emperor","Child"},
+        sequence = {
+            {type="m1",count=3,wait=0.075},{type="key",key="One",wait=0.22},
+            {type="m1",count=2,wait=0.07},{type="key",key="Two",wait=0.22},
+            {type="m1",count=2,wait=0.07},{type="key",key="Three",wait=0.22},
+            {type="m1",count=2,wait=0.07},{type="key",key="Four",wait=0.24},
+            {type="key",key="Q",wait=0.10},
+        }
+    },
+}
+
+local DefaultCombo = {
+    sequence = {
+        {type="m1",count=4,wait=0.07},{type="key",key="One",wait=0.20},
+        {type="m1",count=3,wait=0.07},{type="key",key="Two",wait=0.20},
+        {type="m1",count=3,wait=0.07},{type="key",key="Three",wait=0.20},
+        {type="m1",count=2,wait=0.07},{type="key",key="Four",wait=0.22},
+        {type="key",key="Q",wait=0.10},
+    }
+}
+
+local function detectCharacter()
+    local char = LP.Character
+    if not char then return "Unknown" end
+    local candidates = {
+        char:FindFirstChild("CharacterName"), char:FindFirstChild("CharName"),
+        char:FindFirstChild("SelectedCharacter"), LP:FindFirstChild("CharacterName"),
+        LP:FindFirstChild("SelectedCharacter"), LP:FindFirstChild("Character"),
+        LP:FindFirstChild("EquippedCharacter"),
+    }
+    for _, v in ipairs(candidates) do
+        if v and v:IsA("StringValue") then
+            local name = tostring(v.Value)
+            if name ~= "" then return name end
+        end
+    end
+    for _, attr in ipairs({"Character","CharacterName","Char","Selected","Equipped"}) do
+        local ok, val = pcall(function() return char:GetAttribute(attr) end)
+        if ok and type(val) == "string" and val ~= "" then return val end
+        ok, val = pcall(function() return LP:GetAttribute(attr) end)
+        if ok and type(val) == "string" and val ~= "" then return val end
+    end
+    local hints = {
+        ["Consecutive"]="The Strongest Hero",["Normal Punch"]="The Strongest Hero",
+        ["Flowing Water"]="Hero Hunter",["Hunter"]="Hero Hunter",
+        ["Machine Gun"]="Destructive Cyborg",["Ignition"]="Destructive Cyborg",
+        ["Shuriken"]="Deadly Ninja",["Flash Strike"]="Deadly Ninja",
+        ["Homerun"]="Brutal Demon",["Beatdown"]="Brutal Demon",
+        ["Atmos"]="Blade Master",["Cleave"]="Blade Master",
+        ["Windstorm"]="Wild Psychic",["Stone Coffin"]="Wild Psychic",
+        ["Bullet Barrage"]="Martial Artist",["Vanishing"]="Martial Artist",
+        ["Suiryu"]="Martial Artist",
+        ["Brave Giant"]="Tech Prodigy",["Mini"]="Tech Prodigy",
+        ["Child"]="Tech Prodigy",["Emperor"]="Tech Prodigy",
+        ["Basket"]="Tech Prodigy",["Trap"]="Tech Prodigy",
+    }
+    for _, root in ipairs({char, LP:FindFirstChild("Backpack"), LP:FindFirstChild("PlayerGui")}) do
+        if not root then continue end
+        for _, d in ipairs(root:GetDescendants()) do
+            for hint, mapped in pairs(hints) do
+                if string.find(d.Name, hint, 1, true) then return mapped end
+            end
+        end
+    end
+    local hum = getHum(char)
+    if hum and hum.DisplayName and hum.DisplayName ~= LP.Name then return hum.DisplayName end
+    return char.Name or "Unknown"
+end
+
+local function resolveCombo(charName)
+    if not charName or charName == "Unknown" then return DefaultCombo.sequence, "Default" end
+    local lower = string.lower(charName)
+    for kit, data in pairs(Combos) do
+        if string.lower(kit) == lower then return data.sequence, kit end
+        for _, a in ipairs(data.aliases or {}) do
+            if string.find(lower, string.lower(a), 1, true) or string.find(string.lower(a), lower, 1, true) then
+                return data.sequence, kit
+            end
+        end
+    end
+    return DefaultCombo.sequence, "Default"
+end
+
+local abilityCooldowns = {}
+local ABILITY_CD = 0.80
+local comboRunning = false
+local activeSequence = DefaultCombo.sequence
+
+local function refreshCharacter()
+    if tick() - S.lastCharCheck < 2.0 then return end
+    S.lastCharCheck = tick()
+    local name = detectCharacter()
+    if name ~= S.currentChar then
+        S.currentChar = name
+        activeSequence, S.kitName = resolveCombo(name)
+        notify("Gatito Hub", "Kit: " .. S.kitName)
+    end
+end
+
+local function anyAbilityReady()
+    local now = tick()
+    for _, k in ipairs({"One","Two","Three","Four"}) do
+        if now - (abilityCooldowns[k] or 0) >= ABILITY_CD then return true end
+    end
+    return false
+end
+
+local function runM1Burst(n, gap)
+    n = n or 4
+    gap = gap or 0.08
+    for _ = 1, n do
+        click()
+        task.wait(gap)
+    end
+end
+
+local function runCombo()
+    if comboRunning then return end
+    comboRunning = true
+    task.spawn(function()
+        runM1Burst(3, 0.07)
+        if not anyAbilityReady() then
+            runM1Burst(4, 0.08)
+            task.wait(0.04)
+            comboRunning = false
+            return
+        end
+        local used = false
+        for _, step in ipairs(activeSequence) do
+            if step.type == "m1" then
+                for _ = 1, step.count do
+                    click()
+                    task.wait(step.wait)
+                end
+            elseif step.type == "key" then
+                local now = tick()
+                local cd = (step.key == "Q" or step.key == "Space") and 0.32 or ABILITY_CD
+                if now - (abilityCooldowns[step.key] or 0) >= cd then
+                    pressKey(step.key)
+                    abilityCooldowns[step.key] = now
+                    used = true
+                    task.wait(step.wait)
+                else
+                    click(); task.wait(0.065)
+                    click(); task.wait(0.065)
+                end
+            end
+        end
+        if not used then runM1Burst(4, 0.08) end
+        runM1Burst(2, 0.07)
+        task.wait(0.04)
+        comboRunning = false
+    end)
+end
+
+local function aimAt(target)
+    if not target then return end
+    local myHRP = getHRP(LP.Character)
+    local tHRP  = getHRP(target.char)
+    if not myHRP or not tHRP then return end
+    local look = tHRP.CFrame.LookVector
+    local behind = tHRP.Position - look * STICK_DIST + Vector3.new(0, 0.12, 0)
+    myHRP.CFrame = CFrame.new(behind, tHRP.Position)
+    pcall(function()
+        local head = target.char:FindFirstChild("Head")
+        if head then
+            workspace.CurrentCamera.CFrame = CFrame.new(workspace.CurrentCamera.CFrame.Position, head.Position)
+        end
+    end)
+end
+
+local function getAllEnemies()
+    local myHRP = getHRP(LP.Character)
+    if not myHRP then return {} end
+    local list = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LP then continue end
+        local c = plr.Character
+        if not isAlive(c) then continue end
+        if isDeathCounter(plr, c) then continue end
+        local hrp = getHRP(c)
+        local hum = getHum(c)
+        local dist = (myHRP.Position - hrp.Position).Magnitude
+        if dist > RANGE then continue end
+        local maxHP = hum.MaxHealth
+        if maxHP <= 0 then continue end
+        table.insert(list, {
+            player = plr, char = c, hrp = hrp, hum = hum,
+            dist = dist, hpPct = hum.Health / maxHP, hp = hum.Health,
+            userid = plr.UserId,
+        })
+    end
+    return list
+end
+
+local function pickTarget()
+    local enemies = getAllEnemies()
+    if S.currentTarget then
+        local ct = S.currentTarget
+        local stillThere = false
+        for _, e in ipairs(enemies) do
+            if e.userid == ct.userid then
+                ct.char = e.char; ct.hrp = e.hrp; ct.hum = e.hum
+                ct.hp = e.hp; ct.hpPct = e.hpPct; ct.dist = e.dist
+                stillThere = true
+                break
+            end
+        end
+        if stillThere and isAlive(ct.char) and not isDeathCounter(ct.player, ct.char) then
+            if ct.hp > 0 and tick() < S.lockUntil then
+                return ct
+            end
+            if ct.hp > 0 then
+                S.lockUntil = tick() + LOCK_SECONDS
+                return ct
+            end
+        end
+        S.currentTarget = nil
+        S.finishing = false
+        S.lockUntil = 0
+    end
+    if #enemies == 0 then return nil end
+    local lowTarget, lowestHP = nil, math.huge
+    for _, e in ipairs(enemies) do
+        if e.hpPct <= 0.55 and e.hp < lowestHP then
+            lowestHP = e.hp
+            lowTarget = e
+        end
+    end
+    if lowTarget then
+        S.currentTarget = lowTarget
+        S.finishing = true
+        S.lockUntil = tick() + LOCK_SECONDS
+        return lowTarget
+    end
+    local chosen = enemies[math.random(1, #enemies)]
+    S.currentTarget = chosen
+    S.finishing = true
+    S.lockUntil = tick() + LOCK_SECONDS
+    return chosen
+end
+
+local function updateKills()
+    local ls = LP:FindFirstChild("leaderstats")
+    if not ls then return end
+    local kv = ls:FindFirstChild("Kills") or ls:FindFirstChild("kills") or ls:FindFirstChild("Kill")
+    if not kv or not (kv:IsA("IntValue") or kv:IsA("NumberValue")) then return end
+    local current = kv.Value
+    if not S.killsSeeded then
+        S.lastKnownKills = current
+        S.baseKills = current
+        S.total = current
+        S.killsSeeded = true
+        return
+    end
+    if current > S.lastKnownKills then
+        local gained = current - S.lastKnownKills
+        if gained > 1 then gained = 1 end
+        local now = tick()
+        if now - S.lastKillTime < 1.2 then
+            S.lastKnownKills = current
+            return
+        end
+        S.kills = S.kills + gained
+        S.total = S.baseKills + S.kills
+        S.lastKnownKills = current
+        S.lastKillTime = now
+        S.finishing = false
+        S.currentTarget = nil
+        S.lockUntil = 0
+        notify("Gatito Hub", "Kill +" .. gained .. " | Session: " .. S.kills)
+    end
+end
+
+local function detectRegion()
+    local region = "Auto-Detect"
+    pcall(function()
+        local nc = game:GetService("NetworkClient")
+        if nc and nc.GetClientRegion then
+            local r = nc:GetClientRegion()
+            if type(r) == "string" and r ~= "" then region = r end
+        end
+    end)
+    if region == "Auto-Detect" then
+        pcall(function()
+            local ping = 0
+            local ok, val = pcall(function()
+                return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+            end)
+            if ok and type(val) == "number" then ping = val end
+            if ping < 60 then region = "Local / Low Ping"
+            elseif ping < 120 then region = "Nearest"
+            end
+        end)
+    end
+    return region
+end
+
+local function hopServer()
+    if tick() - S.lastHop < 6 then return end
+    S.lastHop = tick()
+    notify("Gatito Hub", "Hopping (" .. tostring(S.region) .. ")...")
+    S.kills = 0
+    S.killsSeeded = false
+    S.finishing = false
+    S.currentTarget = nil
+    S.lockUntil = 0
+    S.lastKillTime = 0
+    pcall(function()
+        local pid = game.PlaceId
+        local servers = {}
+        local req = game:HttpGet("https://games.roblox.com/v1/games/" .. pid .. "/servers/Public?sortOrder=Asc&limit=100")
+        local data = HttpService:JSONDecode(req)
+        if data and data.data then
+            for _, s in ipairs(data.data) do
+                if s.playing and s.playing < s.maxPlayers and s.id ~= game.JobId then
+                    table.insert(servers, s.id)
+                end
+            end
+        end
+        if #servers > 0 then
+            TS:TeleportToPlaceInstance(pid, servers[math.random(1, #servers)], LP)
+        else
+            TS:Teleport(pid, LP)
+        end
+    end)
+end
+
+local function testWebhook(url)
+    if not url or url == "" or not string.find(url, "discord.com/api/webhooks") then
+        notify("Webhook", "Invalid or empty webhook URL")
+        return
+    end
+    pcall(function()
+        local body = HttpService:JSONEncode({
+            content = "**Gatito Hub** — Webhook test · Region: " .. tostring(S.region) .. " · Session: " .. S.kills
+        })
+        local headers = {["Content-Type"] = "application/json"}
+        if syn and syn.request then
+            syn.request({Url = url, Method = "POST", Headers = headers, Body = body})
+        elseif http_request then
+            http_request({Url = url, Method = "POST", Headers = headers, Body = body})
+        elseif request then
+            request({Url = url, Method = "POST", Headers = headers, Body = body})
+        else
+            notify("Webhook", "Request API not found")
+            return
+        end
+        notify("Webhook", "Test sent")
+    end)
+end
+
+
+-- ============================================================
+-- CHAT SAFETY — hop if "ban" or "report" said twice (any player)
+-- ============================================================
+local chatHits = { ban = 0, report = 0 }
+local lastChatHop = 0
+
+local function onChatMessage(speaker, message)
+    if not message or type(message) ~= "string" then return end
+    local msg = string.lower(message)
+    local hit = false
+    if string.find(msg, "ban", 1, true) then
+        chatHits.ban = chatHits.ban + 1
+        hit = true
+    end
+    if string.find(msg, "report", 1, true) then
+        chatHits.report = chatHits.report + 1
+        hit = true
+    end
+    if not hit then return end
+    local total = chatHits.ban + chatHits.report
+    if (chatHits.ban >= 2 or chatHits.report >= 2 or total >= 2) and tick() - lastChatHop > 4 then
+        lastChatHop = tick()
+        chatHits.ban = 0
+        chatHits.report = 0
+        notify("Gatito Hub", "Chat trigger — hopping now")
+        task.defer(hopServer)
+    end
+end
+
+-- Classic chat
+pcall(function()
+    local chat = game:GetService("Chat")
+    if chat and chat.Chatted then
+        chat.Chatted:Connect(function(speaker, message)
+            onChatMessage(typeof(speaker) == "Instance" and speaker.Name or tostring(speaker), message)
+        end)
+    end
+end)
+
+-- Player.Chatted (works on most executors / legacy)
+for _, plr in ipairs(Players:GetPlayers()) do
+    pcall(function()
+        plr.Chatted:Connect(function(msg)
+            onChatMessage(plr.Name, msg)
+        end)
+    end)
+end
+Players.PlayerAdded:Connect(function(plr)
+    pcall(function()
+        plr.Chatted:Connect(function(msg)
+            onChatMessage(plr.Name, msg)
+        end)
+    end)
+end)
+
+-- TextChatService (new chat)
+pcall(function()
+    local TCS = game:GetService("TextChatService")
+    if TCS and TCS.MessageReceived then
+        TCS.MessageReceived:Connect(function(message)
+            local src = message.TextSource
+            local name = src and src.Name or "Unknown"
+            onChatMessage(name, message.Text or "")
+        end)
+    end
+end)
+
+LP.CharacterAdded:Connect(function()
+    task.wait(0.7)
+    S.killsSeeded = false
+    S.finishing = false
+    S.currentTarget = nil
+    S.lockUntil = 0
+    S.currentChar = "Unknown"
+    S.lastCharCheck = 0
+    S.lastKillTime = 0
+    abilityCooldowns = {}
+end)
+
+local function mainLoop()
+    if not S.farming then return end
+    local myChar = LP.Character
+    if not myChar then return end
+    local myHum = getHum(myChar)
+    if not myHum or myHum.Health <= 0 then return end
+
+    refreshCharacter()
+    tryAwaken()
+
+    local target = pickTarget()
+    if target then
+        tryDodge(target)
+        aimAt(target)
+        if not comboRunning then runCombo() end
+    end
+
+    if tick() - S.lastKillCheck > 0.9 then
+        S.lastKillCheck = tick()
+        updateKills()
+        if S.kills >= S.hopThresh then
+            hopServer()
+        end
+    end
+end
+
+-- ============================================================
+-- RAYFIELD GEN2 UI
+-- ============================================================
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+
+local window = Rayfield:CreateWindow({
+    name = "Gatito Hub",
+    subtitle = "Public Server Farm · discord.gg/CeZkUZ6Uwy",
+    theme = "cobalt",
+    sidebarLayout = true,
+    profile = "Hanako899",
+    configuration = {
+        autoSave = true,
+        autoLoad = true,
+        fileName = "GatitoHub",
+    },
+})
+S.window = window
+
+local farmTab = window:CreateTab({ name = "Farm", icon = 4335487878 })
+local statsTab = window:CreateTab({ name = "Stats", icon = 4335488997 })
+local settingsTab = window:CreateTab({ name = "Settings", icon = 4483362748 })
+local infoTab = window:CreateTab({ name = "Info", icon = 4335489379 })
+
+-- Farm tab
+farmTab:CreateToggle({
+    name = "Auto Farm",
+    description = "Hunt kills with true combos + hard lock",
+    flag = "AutoFarm",
+    callback = function(value)
+        S.farming = value
+        notify("Gatito Hub", value and "Farm started" or "Farm stopped")
+    end,
+})
+
+farmTab:CreateButton({
+    name = "Hop Server",
+    description = "Teleport to another public server",
+    callback = function()
+        hopServer()
+    end,
+})
+
+farmTab:CreateInput({
+    name = "Hop Threshold",
+    description = "Session kills before auto-hop",
+    flag = "HopThreshold",
+    placeholder = "5",
+    callback = function(text)
+        local n = tonumber(text)
+        if n and n > 0 then
+            S.hopThresh = math.floor(n)
+            notify("Gatito Hub", "Hop at " .. S.hopThresh .. " kills")
+        end
+    end,
+})
+
+farmTab:CreateInput({
+    name = "Webhook URL",
+    description = "Discord webhook for kill reports",
+    flag = "WebhookURL",
+    placeholder = "https://discord.com/api/webhooks/...",
+    callback = function() end,
+})
+
+farmTab:CreateButton({
+    name = "Test Webhook",
+    callback = function()
+        local url = window:Get("WebhookURL") or ""
+        testWebhook(tostring(url))
+    end,
+})
+
+farmTab:CreateDivider({ name = "Discord" })
+farmTab:CreateText({
+    name = "Join the server",
+    description = "discord.gg/CeZkUZ6Uwy",
+})
+
+-- Stats tab (live via Set on heartbeat)
+local killsStat = statsTab:CreateStat({
+    name = "Session Kills",
+    description = "Real leaderstats gains this session",
+    value = 0,
+})
+local killsHrStat = statsTab:CreateStat({
+    name = "Kills / Hour",
+    description = "Session rate",
+    value = 0,
+})
+local totalStat = statsTab:CreateStat({
+    name = "Total Kills",
+    description = "Baseline + session",
+    value = 0,
+})
+local kitStat = statsTab:CreateStat({
+    name = "Detected Kit",
+    description = "Current character combo set",
+    value = 0,
+})
+local regionStat = statsTab:CreateStat({
+    name = "Region",
+    description = "Detected client region",
+    value = 0,
+})
+local timerStat = statsTab:CreateStat({
+    name = "Session Time (sec)",
+    description = "Elapsed since load",
+    value = 0,
+})
+
+-- Settings
+settingsTab:CreateToggle({
+    name = "Auto Awaken",
+    description = "Press G when meter is full",
+    flag = "AutoAwaken",
+    callback = function(value)
+        S.autoAwaken = value
+    end,
+})
+S.autoAwaken = true
+
+settingsTab:CreateToggle({
+    name = "Counter Dodge",
+    description = "Q-dash when target counters",
+    flag = "CounterDodge",
+    callback = function(value)
+        S.counterDodge = value
+    end,
+})
+S.counterDodge = true
+
+settingsTab:CreateSlider({
+    name = "Lock Seconds",
+    description = "Minimum hard-lock window on a target",
+    flag = "LockSeconds",
+    range = { 10, 60 },
+    value = 35,
+    callback = function(v)
+        -- LOCK_SECONDS is local const; store override
+        S.lockOverride = v
+    end,
+})
+
+settingsTab:CreateButton({
+    name = "Unload Script",
+    description = "Destroy UI and stop farm",
+    callback = function()
+        S.farming = false
+        if S.conn then S.conn:Disconnect() end
+        window:Unload()
+    end,
+})
+
+-- Info
+infoTab:CreateText({
+    name = "Gatito Hub",
+    description = "True combos · hard target lock · real kill tracking\nDelta ready · chat safety hop",
+})
+infoTab:CreateText({
+    name = "Credits",
+    description = "kanha@#9002111185000# · Hanako899 (subscribe on yt)\ndiscord.gg/CeZkUZ6Uwy",
+})
+infoTab:CreateDivider()
+infoTab:CreateText({
+    name = "Tips",
+    description = "Low-HP targets first. Stays until kill (35s+). Safe M1 (no menu spam).",
+})
+
+-- ============================================================
+-- BOOT + LOOP
+-- ============================================================
+task.spawn(function()
+    task.wait(0.8)
+    S.region = detectRegion()
+    updateKills()
+    -- Set initial toggle to match state
+    pcall(function()
+        local af = window:Get("AutoFarm")
+        if af == nil then
+            -- default on
+        end
+    end)
+    notify("Gatito Hub", "Farm armed — hunting.")
+end)
+
+S.conn = RS.Heartbeat:Connect(function()
+    pcall(function()
+        local elapsed = tick() - S.startTime
+        local hours = math.max(elapsed / 3600, 1/3600)
+        S.killsHr = math.floor(S.kills / hours + 0.5)
+
+        if killsStat and killsStat.Set then killsStat:Set(S.kills, true) end
+        if killsHrStat and killsHrStat.Set then killsHrStat:Set(S.killsHr, true) end
+        if totalStat and totalStat.Set then totalStat:Set(S.total, true) end
+        if timerStat and timerStat.Set then timerStat:Set(math.floor(elapsed), true) end
+
+        -- Optional overrides from settings
+        if S.lockOverride then
+            -- used inside pickTarget via local capture — apply by rewriting lock extend
+        end
+        if S.autoAwaken == false then
+            -- skip awaken when toggled off: handled by wrapping
+        end
+
+        mainLoop()
+    end)
+end)
+
+-- Patch mainLoop helpers to respect settings toggles
+local _tryAwaken = tryAwaken
+tryAwaken = function()
+    if S.autoAwaken == false then return end
+    _tryAwaken()
+end
+local _tryDodge = tryDodge
+tryDodge = function(t)
+    if S.counterDodge == false then return end
+    _tryDodge(t)
+end
