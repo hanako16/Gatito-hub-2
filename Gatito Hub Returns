@@ -1,0 +1,54 @@
+-- Gatito Hub Loader (Farm -> UI)
+local urls = {
+    "https://raw.githubusercontent.com/hanako16/loader-/refs/heads/main/25ms_obf-3.lua", -- Farm
+    "https://raw.githubusercontent.com/hanako16/loader-/refs/heads/main/25ms_obf-2.lua", -- UI
+}
+
+local function httpGet(url)
+    local ok, body = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if ok and type(body) == "string" and #body > 0 then
+        return body
+    end
+    local req = (type(request) == "function" and request)
+        or (type(http_request) == "function" and http_request)
+        or (type(syn) == "table" and syn.request)
+        or (type(http) == "table" and http.request)
+    if req then
+        local ok2, r = pcall(function()
+            return req({ Url = url, Method = "GET" })
+        end)
+        if ok2 and type(r) == "table" and type(r.Body) == "string" and #r.Body > 0 then
+            return r.Body
+        end
+    end
+    return nil
+end
+
+local load = loadstring or load
+if not load then
+    error("[Gatito Hub] loadstring unavailable")
+end
+
+for i, url in ipairs(urls) do
+    local label = (i == 1) and "Farm" or "UI"
+    local src = httpGet(url)
+    if not src then
+        error("[Gatito Hub] failed to fetch " .. label .. ": " .. url)
+    end
+    local fn, err = load(src)
+    if not fn then
+        error("[Gatito Hub] " .. label .. " compile error: " .. tostring(err))
+    end
+    local ok, runErr = pcall(fn)
+    if not ok then
+        error("[Gatito Hub] " .. label .. " runtime error: " .. tostring(runErr))
+    end
+    if i == 1 then
+        task.wait(0.15) -- let Farm park GatitoFarm on getgenv
+    end
+end
+
+print("[Gatito Hub] load
+ed")
